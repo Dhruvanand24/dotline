@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#070818">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>DOTLINE</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <canvas id="game" aria-label="DOTLINE play area. Tap anywhere to fire the glowing dot."></canvas>
+
+  <div id="hud" class="hidden">
+    <div class="progress"><div id="progress-fill"></div></div>
+    <div class="hud-row">
+      <div class="hud-level"><span id="hud-level-num">1</span><span id="hud-level-name"></span></div>
+      <div class="hud-time" id="hud-time">0.00</div>
+      <div class="hud-right">
+        <div id="hud-best">BEST —</div>
+        <div id="hud-perfect">✦ 0</div>
+      </div>
+      <button id="btn-pause" class="icon-btn" aria-label="Pause"><i></i><i></i></button>
+    </div>
+    <div id="replay-badge" class="hidden">● REPLAY</div>
+  </div>
+
+  <div id="hint" class="hint" role="status" aria-live="polite"></div>
+
+  <section id="menu" class="overlay">
+    <div class="card">
+      <h1 class="logo"><span>DOT</span><i></i><span>LINE</span></h1>
+      <p class="tagline">You don't steer the ball. You steer the forces.</p>
+
+      <div class="modes" role="group" aria-label="Mode">
+        <button data-mode="levels">Levels</button>
+        <button data-mode="random">Random</button>
+      </div>
+      <p id="mode-desc" class="mode-desc"></p>
+
+      <div id="level-list" class="level-list"></div>
+
+      <button id="btn-start" class="btn primary">Start</button>
+
+      <div class="legend">
+        <div><i class="n pull"></i>Pull dot<small>yanks the ball toward it</small></div>
+        <div><i class="n push"></i>Push dot<small>shoves the ball away</small></div>
+      </div>
+      <p class="controls">
+        <b>Tap anywhere</b> (or <kbd>Space</kbd>) when the shrinking ring closes on a dot.<br>
+        The dot fires along the real line to the ball — tap early or late and it hits from another angle.<br>
+        restart: <kbd>R</kbd> &nbsp;·&nbsp; pause: <kbd>Esc</kbd>
+      </p>
+    </div>
+  </section>
+
+  <section id="pause" class="overlay hidden">
+    <div class="card small">
+      <h2>Paused</h2>
+      <button id="btn-resume" class="btn primary">Resume</button>
+      <button id="btn-pause-restart" class="btn">Restart <kbd>R</kbd></button>
+      <button id="btn-pause-menu" class="btn ghost">Menu</button>
+    </div>
+  </section>
+
+  <section id="result" class="overlay hidden">
+    <div class="card small">
+      <h2 id="result-title"></h2>
+      <p id="result-sub" class="sub"></p>
+      <div id="result-time" class="big-time"></div>
+      <div id="result-dots" class="dots"></div>
+      <div id="result-badge" class="badge hidden">New personal best</div>
+      <div id="result-stats" class="stats"></div>
+      <p id="result-tip" class="tip"></p>
+      <button id="btn-next" class="btn primary">Next level <kbd>Enter</kbd></button>
+      <button id="btn-retry" class="btn">Retry <kbd>R</kbd></button>
+      <button id="btn-replay" class="btn ghost">Watch best run</button>
+      <button id="btn-result-menu" class="btn ghost">Menu</button>
+    </div>
+  </section>
+
+  <script src="js/config.js?v=17"></script>
+  <script src="js/physics.js?v=17"></script>
+  <script src="js/generator.js?v=17"></script>
+  <script src="js/levels.js?v=17"></script>
+  <script src="js/levels-data.js?v=17"></script>
+  <script src="js/render.js?v=17"></script>
+  <script src="js/input.js?v=17"></script>
+  <script src="js/game.js?v=17"></script>
+</body>
+</html>
