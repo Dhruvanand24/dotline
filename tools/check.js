@@ -11,6 +11,7 @@ require('../js/config.js');
 require('../js/physics.js');
 require('../js/generator.js');
 require('../js/levels.js');
+require('../js/levels-data.js');
 const { CONFIG, LEVELS, RANDOM_SPEC, Generator, Physics } = globalThis.DL;
 
 function fairness(course, tol, runs, seed) {
@@ -25,7 +26,7 @@ function fairness(course, tol, runs, seed) {
 }
 
 function report(spec) {
-  const c = Generator.generate(spec, CONFIG);
+  const c = spec.frozen ? Generator.courseFor(spec, CONFIG) : Generator.generate(spec, CONFIG);   // frozen: baked only
   const kinds = {};
   for (const o of c.obstacles) kinds[o.k] = (kinds[o.k] || 0) + 1;
   const f1 = fairness(c, spec.tolerance, 200, 99);

@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <title>DOTLINE</title>
-  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/style.css?v=53">
 </head>
 <body>
   <canvas id="game" aria-label="DOTLINE play area. Tap anywhere to fire the glowing dot."></canvas>
@@ -23,6 +23,12 @@
       </div>
       <button id="btn-pause" class="icon-btn" aria-label="Pause"><i></i><i></i></button>
     </div>
+    <div id="hud-charge" aria-label="Rewind charges">
+      <span class="pips"><i></i><i></i><i></i></span><b id="hud-charges"></b>
+    </div>
+    <div id="hud-flow" class="hidden" aria-label="Flow (momentum)">
+      <span>FLOW</span><span class="bar"><i></i></span><b id="hud-flow-x">×1.00</b>
+    </div>
     <div id="replay-badge" class="hidden">● REPLAY</div>
   </div>
 
@@ -30,28 +36,22 @@
 
   <section id="menu" class="overlay">
     <div class="card">
+      <button id="btn-music" class="sound-btn music-btn" aria-label="Music on">♫</button>
+      <button id="btn-sound" class="sound-btn" aria-label="Sound on (M to mute)">♪</button>
       <h1 class="logo"><span>DOT</span><i></i><span>LINE</span></h1>
       <p class="tagline">You don't steer the ball. You steer the forces.</p>
 
-      <div class="modes" role="group" aria-label="Mode">
-        <button data-mode="levels">Levels</button>
-        <button data-mode="random">Random</button>
-      </div>
       <p id="mode-desc" class="mode-desc"></p>
 
+      <div class="zone-nav">
+        <button id="zone-prev" class="zone-arrow" aria-label="Previous zone">‹</button>
+        <div id="zone-title" class="zone-head"></div>
+        <button id="zone-next" class="zone-arrow" aria-label="Next zone">›</button>
+      </div>
+      <div id="zone-pips" class="zone-pips"></div>
       <div id="level-list" class="level-list"></div>
 
       <button id="btn-start" class="btn primary">Start</button>
-
-      <div class="legend">
-        <div><i class="n pull"></i>Pull dot<small>yanks the ball toward it</small></div>
-        <div><i class="n push"></i>Push dot<small>shoves the ball away</small></div>
-      </div>
-      <p class="controls">
-        <b>Tap anywhere</b> (or <kbd>Space</kbd>) when the shrinking ring closes on a dot.<br>
-        The dot fires along the real line to the ball — tap early or late and it hits from another angle.<br>
-        restart: <kbd>R</kbd> &nbsp;·&nbsp; pause: <kbd>Esc</kbd>
-      </p>
     </div>
   </section>
 
@@ -69,7 +69,6 @@
       <h2 id="result-title"></h2>
       <p id="result-sub" class="sub"></p>
       <div id="result-time" class="big-time"></div>
-      <div id="result-dots" class="dots"></div>
       <div id="result-badge" class="badge hidden">New personal best</div>
       <div id="result-stats" class="stats"></div>
       <p id="result-tip" class="tip"></p>
@@ -80,13 +79,16 @@
     </div>
   </section>
 
-  <script src="js/config.js?v=17"></script>
-  <script src="js/physics.js?v=17"></script>
-  <script src="js/generator.js?v=17"></script>
-  <script src="js/levels.js?v=17"></script>
-  <script src="js/levels-data.js?v=17"></script>
-  <script src="js/render.js?v=17"></script>
-  <script src="js/input.js?v=17"></script>
-  <script src="js/game.js?v=17"></script>
+  <script src="js/config.js?v=53"></script>
+  <script src="js/physics.js?v=53"></script>
+  <script src="js/generator.js?v=53"></script>
+  <script src="js/levels.js?v=53"></script>
+  <script src="js/levels-data.js?v=53"></script>
+  <script src="js/render.js?v=53"></script>
+  <script src="js/art.js?v=53"></script>
+  <script src="js/art-clockwork.js?v=53"></script>
+  <script src="js/audio.js?v=53"></script>
+  <script src="js/input.js?v=53"></script>
+  <script src="js/game.js?v=53"></script>
 </body>
 </html>

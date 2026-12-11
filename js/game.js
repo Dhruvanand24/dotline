@@ -5,7 +5,12 @@
 (function (DL) {
   'use strict';
 
+  const REWIND_LEAD = 0.8;   // s before a dot's moment that its rewind point is taken
+  const REWIND_ANIM = 0.55;  // s of rewind animation
+  const REWIND_HOLD = 0.45;  // s frozen afterwards so the player can get ready
+
   const SAVE_KEY = 'dotline.save.v3';
+  const TEST_UNLOCK_ALL = true;   // testing: every level playable without clearing the one before
   const $ = (id) => document.getElementById(id);
 
   const fmtTime = (t) => (t == null ? '—' : t.toFixed(2));
@@ -24,6 +29,12 @@
       this.cfg = DL.CONFIG;
       this.levels = DL.LEVELS;
       this.save = loadSave();
+      this.save.mode = 'levels';   // Random mode is off (its code stays, unreachable from the menu)
+      DL.Sfx.setEnabled(this.save.sound !== false);
+      DL.Music.setEnabled(this.save.music !== false);
+      DL.Music.setMode('menu');
+      // browsers start audio muted until the first gesture
+      for (const t of ['pointerdown', 'keydown']) window.addEventListener(t, () => DL.Sfx.unlock(), { capture: true });
       // saves from before the tutorial existed: everything moved down one slot
       if (this.save.tutorialShift !== 1) {
         if (Object.keys(this.save.best).length) this.save.selected = (this.save.selected || 0) + 1;
@@ -31,24 +42,29 @@
       }
       // clearing a level unlocks the next — including levels added after it was cleared
       this.levels.forEach((l, i) => { if (this.save.best[l.id]) this.save.unlocked = Math.max(this.save.unlocked, Math.min(this.levels.length, i + 2)); });
-      if (/[?&]all\b/.test(location.search)) this.save.unlocked = this.levels.length;
+      // TESTING: every level open (set TEST_UNLOCK_ALL to false to restore normal progression).
+      // Real progress is still what gets saved — clearing levels unlocks them as usual.
+      if (TEST_UNLOCK_ALL || /[?&]all\b/.test(location.search)) { this.realUnlocked = this.save.unlocked; this.save.unlocked = this.levels.length; }
       this.canvas = $('game');
       this.renderer = new DL.Renderer(this.canvas);
       this.input = new DL.Input(this.canvas, (a) => this.onAction(a));
       this.phase = 'menu';          // menu | playing | replay | paused | ending | result
       this.levelIndex = Math.min(this.save.selected || 0, this.save.unlocked - 1);
+      const pick = /[?&]level=([\w-]+)/.exec(location.search);   // dev: ?level=z1-03 preselects a level
+      if (pick) { const i = this.levels.findIndex((l) => l.id === pick[1]); if (i >= 0) this.levelIndex = i; }
+      while (this.levelIndex > 0 && !this.ready(this.levelIndex)) this.levelIndex--;
       this.queue = [];
       this.acc = 0;
       this.last = performance.now();
       this.nextRandom = null;
       this.bindUI();
+      this.updateSoundBtn();
       this.buildMenu();
       this.showOverlay('menu');
       this.loadAttract();
       window.addEventListener('resize', () => this.renderer.resize());
       document.addEventListener('visibilitychange', () => { if (document.hidden && this.phase === 'playing') this.pause(); });
       requestAnimationFrame((t) => this.frame(t));
-      this.prepareRandom();
       DL.game = this;   // handy for debugging from the console
     }
 
@@ -63,7 +79,7 @@
       const spec = Object.assign({}, DL.RANDOM_SPEC, { seed: (Math.random() * 1e9) | 0 });
       if (!this.worker && typeof Worker !== 'undefined') {
         try {
-          this.worker = new Worker('js/worker.js?v=17');
+          this.worker = new Worker('js/worker.js?v=43');
           this.worker.onmessage = (e) => {
             this.generating = false;
             if (e.data.course) this.nextRandom = e.data;
@@ -78,9 +94,16 @@
     }
 
     loadAttract() {
-      const spec = this.specFor(this.levelIndex);
-      this.course = DL.Generator.courseFor(spec, this.cfg);
+      let spec = this.specFor(this.levelIndex);
+      // the menu backdrop never builds a level on the spot (that can take minutes)
+      if (!this.ready(this.levelIndex)) spec = this.levels[0];
+      try { this.course = DL.Generator.courseFor(spec, this.cfg); } catch (e) {
+        // never let the menu backdrop take the game down: show the first level instead
+        console.warn(e.message);
+        this.course = DL.Generator.courseFor(this.levels[0], this.cfg);
+      }
       this.state = DL.Physics.createState(this.course, this.cfg);
+      this.renderer.setTheme(spec.zone === 2 ? 'clockwork' : 'lantern');
       this.attractPlan = this.course.dots.map(() => 0);
       this.renderer.resetFx();
     }
@@ -100,6 +123,76 @@
       for (const btn of document.querySelectorAll('[data-mode]')) {
         btn.addEventListener('click', () => { this.save.mode = btn.dataset.mode; this.persist(); this.buildMenu(); });
       }
+      // zones each get their own page: arrows, swipe left/right, or ← → on the keyboard
+      $('btn-sound').addEventListener('click', (e) => { e.stopPropagation(); this.toggleSound(); });
+      $('btn-music').addEventListener('click', (e) => { e.stopPropagation(); this.toggleMusic(); });
+      $('zone-prev').addEventListener('click', () => this.setZone(this.menuZone - 1));
+      $('zone-next').addEventListener('click', () => this.setZone(this.menuZone + 1));
+      let sw = null;
+      const card = document.querySelector('#menu .card');
+      card.addEventListener('pointerdown', (e) => { sw = { x: e.clientX, y: e.clientY }; });
+      card.addEventListener('pointerup', (e) => {
+        if (!sw) return;
+        const dx = e.clientX - sw.x, dy = e.clientY - sw.y;
+        sw = null;
+        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) this.setZone(this.menuZone + (dx < 0 ? 1 : -1));
+      });
+      card.addEventListener('pointercancel', () => { sw = null; });
+      window.addEventListener('keydown', (e) => {
+        if (this.phase !== 'menu' || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.key === 'm' || e.key === 'M') this.toggleSound();
+        if (e.key === 'ArrowLeft') this.setZone(this.menuZone - 1);
+        else if (e.key === 'ArrowRight') this.setZone(this.menuZone + 1);
+      });
+    }
+
+    toggleSound() {
+      this.save.sound = this.save.sound === false;
+      DL.Sfx.setEnabled(this.save.sound);
+      this.persist();
+      this.updateSoundBtn();
+      DL.Sfx.play('click');
+    }
+
+    toggleMusic() {
+      this.save.music = this.save.music === false;
+      DL.Music.setEnabled(this.save.music);
+      this.persist();
+      this.updateSoundBtn();
+    }
+
+    updateSoundBtn() {
+      const mon = this.save.music !== false, mb = $('btn-music');
+      mb.classList.toggle('off', !mon);
+      mb.setAttribute('aria-label', mon ? 'Music on' : 'Music off');
+      const on = this.save.sound !== false, b = $('btn-sound');
+      b.textContent = on ? '♪' : '♪̸';
+      b.classList.toggle('off', !on);
+      b.setAttribute('aria-label', on ? 'Sound on (M to mute)' : 'Sound off (M to unmute)');
+    }
+
+    zoneOf(i) { return this.levels[i].zone || 1; }   // the tutorial sits on Zone 1's page
+
+    // Show another zone's page; if the selected level isn't on it, select that zone's furthest open level.
+    setZone(z) {
+      const zones = DL.ZONES || [{ id: 1 }];
+      if (!zones.some((q) => q.id === z) || z === this.menuZone) return;
+      const dir = z > this.menuZone ? 1 : -1;
+      this.menuZone = z;
+      DL.Sfx.play('swipe');
+      if (this.zoneOf(this.levelIndex) !== z) {
+        const idx = this.levels.map((l, i) => i).filter((i) => this.zoneOf(i) === z && !this.levels[i].lesson);
+        const open = idx.filter((i) => i < this.save.unlocked && this.ready(i));
+        this.levelIndex = open.length ? open[open.length - 1] : idx[0];
+        this.save.selected = this.levelIndex;
+        this.persist();
+        this.loadAttract();
+      }
+      this.buildMenu();
+      const list = $('level-list');
+      list.scrollTop = 0;
+      list.classList.remove('slide-l', 'slide-r'); void list.offsetWidth;
+      list.classList.add(dir > 0 ? 'slide-l' : 'slide-r');
     }
 
     buildMenu() {
@@ -107,17 +200,29 @@
       const random = this.save.mode === 'random';
       list.classList.toggle('hidden', random);
       list.innerHTML = '';
+      const zones = DL.ZONES || [{ id: 1, name: '', levels: 0 }];
+      if (this.menuZone === undefined) this.menuZone = this.zoneOf(this.levelIndex);
+      const zi = zones.findIndex((q) => q.id === this.menuZone), z = zones[zi];
+      $('zone-title').innerHTML = `<span>Zone ${z.id} · ${z.name}<br><small>${z.levels} levels · swipe for more</small></span>`;
+      $('zone-prev').disabled = zi <= 0;
+      $('zone-next').disabled = zi >= zones.length - 1;
+      $('zone-pips').innerHTML = zones.map((q) => `<i class="${q.id === z.id ? 'on' : ''}"></i>`).join('');
       this.levels.forEach((lv, i) => {
-        const locked = i >= this.save.unlocked;
-        const best = this.save.best[lv.id];
+        if (this.zoneOf(i) !== this.menuZone) return;
+        const locked = i >= this.save.unlocked || !this.ready(i);
+        const building = i < this.save.unlocked && !this.ready(i);
+        const best = this.bestOf(lv);
         const b = document.createElement('button');
         b.className = 'level-btn' + (i === this.levelIndex ? ' selected' : '') + (locked ? ' locked' : '');
         b.disabled = locked;
         b.innerHTML =
           `<span class="lv-num">${this.label(i)}</span>` +
-          `<span class="lv-name">${locked ? 'Locked' : lv.name}<small>${locked ? '' : lv.dots + ' dots'}</small></span>` +
-          `<span class="lv-best">${best ? fmtMs(best.err) + ' ' + this.dots(best.rating) : locked ? '🔒' : '—'}</span>`;
-        b.addEventListener('click', () => { this.levelIndex = i; this.save.selected = i; this.persist(); this.buildMenu(); this.loadAttract(); });
+          `<span class="lv-name">${building ? lv.name : locked ? 'Locked' : lv.name}<small>${building ? 'not built yet' : locked ? '' : lv.dots + ' dots'}</small>` +
+          (best && !locked ? `<span class="lv-stats" title="best average reaction · fastest time · most perfect taps">` +
+            `<i>⌀ ${fmtMs(best.err)}</i><i>⏱ ${fmtTime(best.fastest ?? best.time)}s</i><i>✦ ${best.maxPerfects ?? best.perfects}/${lv.dots}</i></span>` : '') +
+          `</span>` +
+          `<span class="lv-best">${locked ? '🔒' : ''}</span>`;
+        b.addEventListener('click', () => { DL.Sfx.play('click'); this.levelIndex = i; this.save.selected = i; this.persist(); this.buildMenu(); this.loadAttract(); });
         b.addEventListener('dblclick', () => this.startLevel(i));
         list.appendChild(b);
       });
@@ -130,7 +235,9 @@
 
     // Menu/HUD label: the tutorial is "T", real levels are numbered from 1.
     label(i) {
-      if (this.levels[i].lesson) return 'T';
+      const lv = this.levels[i];
+      if (lv.lesson) return 'T';
+      if (lv.zone) return `${lv.zone}-${this.levels.slice(0, i).filter((l) => l.zone === lv.zone).length + 1}`;
       return this.levels.slice(0, i).filter((l) => !l.lesson).length + 1;
     }
 
@@ -143,7 +250,8 @@
     }
 
     persist() {
-      try { localStorage.setItem(SAVE_KEY, JSON.stringify(this.save)); } catch (e) { /* storage may be unavailable */ }
+      const save = this.realUnlocked === undefined ? this.save : Object.assign({}, this.save, { unlocked: this.realUnlocked });
+      try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* storage may be unavailable */ }
     }
 
     /* ---------------- flow ---------------- */
@@ -169,8 +277,12 @@
       this.prepareRandom();                             // ready the next one in the background
     }
 
+    // A level is playable once its course is baked; unbaked ones would freeze the page while
+    // they generate, so the menu shows them as not built yet.
+    ready(i) { return DL.Generator.isBaked(this.levels[i], this.cfg); }
+
     startLevel(i, replay) {
-      if (i < 0 || i >= this.levels.length) return;
+      if (i < 0 || i >= this.levels.length || !this.ready(i)) return;
       this.levelIndex = i;
       this.save.selected = i;
       const spec = this.specFor(i);
@@ -179,6 +291,9 @@
 
     begin(spec, course, replay) {
       this.spec = spec;
+      DL.Sfx.play('start');
+      DL.Music.setMode('play');
+      this.renderer.setTheme(spec.zone === 2 ? 'clockwork' : 'lantern');
       this.course = course;
       this.state = DL.Physics.createState(course, this.cfg);   // full reset of physics
       this.renderer.resetFx();
@@ -189,10 +304,13 @@
       this.replayIdx = 0;
       this.phase = replay ? 'replay' : 'playing';
       const isRandom = spec.id === 'random';
-      const best = isRandom ? null : this.save.best[spec.id];
+      const best = isRandom ? null : this.bestOf(spec);
       $('replay-badge').classList.toggle('hidden', !replay);
       $('hud-level-num').textContent = isRandom ? '∞' : this.label(this.levelIndex);
       this.waiting = null;
+      this.snaps = [];           // snapshot of the run just before each dot (for rewinds)
+      this.rewinds = 0;
+      this.rewindFloor = null;
       $('hud-level-name').textContent = isRandom ? `Random #${spec.seed}` : spec.name;
       $('hud-best').textContent = 'BEST ' + (best ? fmtMs(best.err) : '—');
       this.showOverlay(null);
@@ -211,7 +329,7 @@
 
     startReplay() {
       if (this.spec.id === 'random') { if (this.lastRecord) this.begin(this.spec, this.course, this.lastRecord); return; }
-      const best = this.save.best[this.spec.id];
+      const best = this.bestOf(this.spec);
       if (best && best.replay) this.startLevel(this.levelIndex, best.replay);
     }
 
@@ -219,18 +337,21 @@
       if (this.phase !== 'playing' && this.phase !== 'replay') return;
       this.pausedFrom = this.phase;
       this.phase = 'paused';
+      DL.Music.setMode('menu');
       this.showOverlay('pause');
     }
 
     resume() {
       if (this.phase !== 'paused') return;
       this.phase = this.pausedFrom;
+      DL.Music.setMode('play');
       this.last = performance.now();
       this.showOverlay(null);
     }
 
     toMenu() {
       this.phase = 'menu';
+      DL.Music.setMode('menu');
       this.buildMenu();
       this.showOverlay('menu');
       this.loadAttract();
@@ -261,7 +382,66 @@
       }
     }
 
+    // A best only counts for the exact course it was set on. Each best stores the course's key
+    // (a hash of recipe + physics); when a level is rebuilt the key changes and the old best (and
+    // its replay) is retired, while what it unlocked is kept. Bests saved before keys existed are
+    // checked once by replaying their taps on today's course: kept only if that run still finishes.
+    bestOf(spec) {
+      const b = this.save.best[spec.id];
+      if (!b) return null;
+      const key = DL.Generator.specKey(spec, this.cfg);
+      if (b.key === key) return b;
+      if (b.key || !b.replay || (b.rev || 1) !== (spec.rev || 1)) return null;
+      if (!this.ready(this.levels.indexOf(spec))) return null;
+      const course = DL.Generator.courseFor(spec, this.cfg);
+      const s = DL.Physics.createState(course, this.cfg);
+      let k = 0;
+      for (let i = 0; i < 60000 && s.status === 'running'; i++) {
+        while (k < b.replay.length && b.replay[k] <= s.tick) { DL.Physics.tap(s); k++; }
+        DL.Physics.step(s);
+      }
+      if (s.status !== 'finished') { delete this.save.best[spec.id]; this.persist(); return null; }
+      b.key = key; this.persist();
+      return b;
+    }
+
     /* ---------------- simulation tick ---------------- */
+
+    cloneState(s) {
+      const dots = s.dots.map((d) => Object.assign({}, d));
+      return Object.assign({}, s, {
+        ball: Object.assign({}, s.ball), dots, orbit: s.orbit && Object.assign({}, s.orbit),
+        forces: s.forces.map((f) => Object.assign({}, f, { dot: dots[f.dot.id] })),
+        events: []
+      });
+    }
+
+    // Crashed with a charge: go back to just before the tap that most likely caused it (the last
+    // dot fired or missed) and let the player take it again. Crashing again before getting past
+    // that dot goes back one dot further.
+    rewind(crashed) {
+      let k = -1;
+      for (const d of crashed.dots) if (d.used || d.expired) k = d.id;
+      if (this.rewindFloor !== null && k <= this.rewindFloor) k = this.rewindFloor - 1;
+      while (k >= 0 && !this.snaps[k]) k--;
+      if (k < 0) k = this.snaps.findIndex(Boolean);
+      if (k < 0) return false;
+      const snap = this.snaps[k];
+      const r = this.cloneState(snap.state);
+      r.charges = crashed.charges - 1;   // spend the charge, keep the rest
+      r.streak = 0;
+      this.record.length = snap.rec;     // the abandoned timeline never happened (keeps replays exact)
+      this.snaps.length = k + 1;
+      this.rewindFloor = k;
+      this.rewinds++;
+      this.queue.length = 0;
+      this.renderer.rewind(crashed, r);
+      DL.Sfx.play('rewind');
+      this.state = r;
+      this.phase = 'rewinding';
+      this.rewindTimer = REWIND_ANIM + REWIND_HOLD;
+      return true;
+    }
 
     tick() {
       const s = this.state;
@@ -284,11 +464,17 @@
           return;
         }
         this.waiting = null;
+        // Remember the run as it was shortly before each dot, so a rewind can return here.
+        const nd = DL.Physics.nextDot(s);
+        if (nd && !this.snaps[nd.id] && DL.Physics.timeTo(s, nd) <= REWIND_LEAD) {
+          this.snaps[nd.id] = { state: this.cloneState(s), rec: this.record.length };
+        }
       }
       DL.Physics.step(s);
-      for (const ev of s.events) this.renderer.handleEvent(ev, s);
+      for (const ev of s.events) { this.renderer.handleEvent(ev, s); DL.Sfx.event(ev, s); }
       s.events.length = 0;
       if (s.status !== 'running') {
+        if (this.phase === 'playing' && s.status !== 'finished' && s.charges > 0 && this.rewind(s)) return;
         this.phase = 'ending';
         this.endTimer = s.status === 'finished' ? 1.0 : 0.7;
         this.hideHint();
@@ -310,6 +496,12 @@
         }
         if (n >= 12) this.acc = 0;
         this.updateHint();
+      } else if (this.phase === 'rewinding') {
+        this.rewindTimer -= dt;
+        const el = $('hint'), msg = '⟲ Rewound — retake that tap';
+        if (el.textContent !== msg) el.textContent = msg;
+        el.classList.add('show', 'active');
+        if (this.rewindTimer <= 0) { this.phase = 'playing'; this.acc = 0; this.hideHint(); }
       } else if (this.phase === 'ending') {
         this.endTimer -= dt;
         if (this.endTimer <= 0) this.finishRun();
@@ -318,7 +510,7 @@
         this.acc += dt;
         while (this.acc >= fixed) {
           const s = this.state;
-          for (const d of s.dots) if (!d.used && !d.expired && s.ball.y >= d.trigY) DL.Physics.fire(s, d);
+          for (const d of s.dots) if (!d.used && !d.expired && DL.Physics.timeTo(s, d) <= 0) DL.Physics.fire(s, d);
           DL.Physics.step(s);
           for (const ev of s.events) this.renderer.handleEvent(ev, s);
           s.events.length = 0;
@@ -344,15 +536,25 @@
       if (!s || this.phase === 'menu') return;
       $('hud-time').textContent = fmtTime(s.t);
       $('hud-perfect').textContent = `✦ ${s.perfects}/${s.dots.length}`;
+      const pips = $('hud-charge').querySelectorAll('i'), need = s.p.rewindStreak;
+      pips.forEach((p, i) => p.classList.toggle('on', i < Math.round((s.streak / need) * pips.length)));
+      $('hud-charges').textContent = s.charges ? '⟲'.repeat(s.charges) : '';
       $('progress-fill').style.transform = `scaleX(${DL.Physics.progress(s)})`;
+      const cap = s.p.flowCap || 0, fl = $('hud-flow');
+      fl.classList.toggle('hidden', !cap);
+      if (cap) {
+        fl.querySelector('.bar i').style.transform = `scaleX(${s.flow / cap})`;
+        $('hud-flow-x').textContent = `×${DL.Physics.flowMult(s).toFixed(2)}`;
+        fl.classList.toggle('max', s.flow >= cap);
+      }
     }
 
     lessonHint(s) {
       const P = DL.Physics, d = P.nextDot(s), n = s.dots.length;
       if (this.waiting) {
-        return [this.waiting.type === 'pull'
-          ? 'Cyan + dots PULL the ball toward them. TAP NOW (anywhere, or Space)!'
-          : 'Pink − dots PUSH the ball away. TAP NOW!', true];
+        return [this.waiting.id === 0
+          ? 'The ring has closed on the dot. TAP NOW (anywhere, or Space)!'
+          : 'Again — the ring is on the dot. TAP NOW!', true];
       }
       if (!d) return ['That\'s it! Thread through to the FINISH line.', false];
       const live = P.currentDot(s) === d;
@@ -361,8 +563,8 @@
           return [P.timeTo(s, d) > 1.4 ? 'The ball falls on its own. Nothing pushes it sideways… except your taps.'
             : 'A dot! Watch its ring shrink — the game will wait for you this time.', false];
         case 1:
-          return [s.t - s.dots[0].usedAt < 1.3 ? 'Yanked toward the dot — and momentum carries it on.'
-            : 'Here comes a pink dot. Wait for its ring…', false];
+          return [s.t - s.dots[0].usedAt < 1.3 ? 'Thrown — and momentum carries it on.'
+            : 'Next dot. Wait for its ring…', false];
         case 2:
           return ['Now the game stops waiting. Tap the moment the ring closes on the dot.', live];
         default:
@@ -380,9 +582,10 @@
         const d = DL.Physics.nextDot(s);
         if (s.t < 2.2) text = this.spec.intro;
         else if (d && d.id < 3 && DL.Physics.timeTo(s, d) < 1.0) {
-          text = d.type === 'pull' ? 'PULL dot (+): tap as the ring closes — the ball is yanked toward the dot.'
-            : 'PUSH dot (−): tap as the ring closes — the ball is shoved away from the dot.';
+          text = 'Tap as the ring closes on the dot. Early or late, the ball flies a different line.';
           active = DL.Physics.currentDot(s) === d;
+        } else if (s.p.flowCap && d && d.id >= 4 && d.id < 8) {
+          text = 'Pro move: tap CYAN dots a touch EARLY and PINK dots a touch LATE to SLING — a harder throw down that keeps your flow.';
         }
       }
       if (text) {
@@ -406,16 +609,23 @@
       if (!isReplay) this.lastRecord = this.record.slice();
       let newBest = false;
       if (win && !isReplay && !isRandom) {
-        const prev = this.save.best[spec.id];
+        const prev = this.bestOf(spec);
+        // personal bests, each tracked on its own: reaction (with its replay), fastest time, most perfects
+        const fastest = Math.min(s.t, prev ? prev.fastest ?? prev.time : Infinity);
+        const maxPerfects = Math.max(s.perfects, prev ? prev.maxPerfects ?? prev.perfects : 0);
         if (!prev || err < prev.err) {
           newBest = true;
-          this.save.best[spec.id] = { err, time: s.t, perfects: s.perfects, rating: Math.max(rating, prev ? prev.rating : 0), replay: this.record.slice() };
-        } else if (rating > prev.rating) prev.rating = rating;
+          this.save.best[spec.id] = { err, time: s.t, perfects: s.perfects, rating: Math.max(rating, prev ? prev.rating : 0), replay: this.record.slice(), rev: spec.rev || 1, key: DL.Generator.specKey(spec, this.cfg), fastest, maxPerfects };
+        } else {
+          if (rating > prev.rating) prev.rating = rating;
+          prev.fastest = fastest; prev.maxPerfects = maxPerfects;
+        }
         this.save.unlocked = Math.max(this.save.unlocked, Math.min(this.levels.length, this.levelIndex + 2));
+        if (this.realUnlocked !== undefined) this.realUnlocked = Math.max(this.realUnlocked, Math.min(this.levels.length, this.levelIndex + 2));
         this.persist();
       }
       this.lastResult = { win, replay: isReplay };
-      const best = isRandom ? null : this.save.best[spec.id];
+      const best = isRandom ? null : this.bestOf(spec);
 
       $('result').classList.toggle('win', win);
       $('result').classList.toggle('fail', !win);
@@ -423,17 +633,18 @@
       $('result-sub').textContent = (isRandom ? `Random course #${spec.seed}` : (spec.lesson ? spec.name : `Level ${this.label(this.levelIndex)} · ${spec.name}`)) +
         (win ? '' : ` · ${Math.round(DL.Physics.progress(s) * 100)}% through`);
       $('result-time').textContent = win ? fmtMs(err) : '';
-      $('result-time').title = 'average timing error';
+      $('result-time').title = 'average reaction: how far off the beat your taps were, on average';
       $('result-badge').classList.toggle('hidden', !newBest);
-      $('result-dots').textContent = win ? this.dots(rating) : '';
 
       const rows = win ? [
-        ['Avg error', fmtMs(err)],
-        ['Best', best ? fmtMs(best.err) : '—'],
-        ['Perfect', `${s.perfects}/${s.dots.length}`],
-        ['Taps', s.inputs],
-        ['Time', fmtTime(s.t)],
-        ['Dots', s.dots.length]
+        ['Avg reaction', fmtMs(err)],
+        ['Total time', fmtTime(s.t) + 's'],
+        ['Perfect taps', `${s.perfects}/${s.dots.length}`],
+        ['Best reaction', best ? fmtMs(best.err) : '—'],
+        ['Fastest', best ? fmtTime(best.fastest ?? best.time) + 's' : '—'],
+        ['Most perfect', best ? `${best.maxPerfects ?? best.perfects}/${s.dots.length}` : '—'],
+        ...(s.p.flowCap ? [['Max flow', `×${(1 + s.p.flowGain * s.flowMax).toFixed(2)}`], ['Slings', s.slings || 0]] : []),
+        ['Rewinds', this.rewinds]
       ] : [
         ['Dots fired', `${s.fired}/${s.dots.length}`],
         ['Perfect', `${s.perfects}`],
@@ -444,7 +655,7 @@
         ? (rating < 3 ? 'Tip: tap the instant the ring touches the dot — every millisecond bends the line.' : '')
         : this.failTip(s);
 
-      const hasNext = isRandom || (this.levelIndex + 1 < this.levels.length && this.levelIndex + 1 < this.save.unlocked);
+      const hasNext = isRandom || (this.levelIndex + 1 < this.levels.length && this.levelIndex + 1 < this.save.unlocked && this.ready(this.levelIndex + 1));
       $('btn-next').classList.toggle('hidden', !(win && hasNext));
       $('btn-next').innerHTML = isRandom ? 'New course <kbd>Enter</kbd>' : 'Next level <kbd>Enter</kbd>';
       const canReplay = isRandom ? !!this.lastRecord && win : !!(best && best.replay);
@@ -457,8 +668,11 @@
 
     failTip(s) {
       const missed = s.dots.find((d) => d.expired);
-      if (missed) return 'A dot slipped by unfired. The course was built around its push — tap when its ring closes.';
+      if (missed) return 'A dot slipped by unfired. The course was built around its throw — tap when its ring closes.';
       const last = s.dots.filter((d) => d.used).pop();
+      if (last && last.grade === 'sling') {
+        return `Your last tap was a ${Math.round(Math.abs(last.dt) * 1000)}ms SLING — a harder throw down, but a wilder line. Lean a little less.`;
+      }
       if (last && last.grade !== 'perfect') {
         return `Your last tap was ${Math.round(Math.abs(last.dt) * 1000)}ms ${last.grade}. Off-time taps hit from a different angle and distance, so the ball flies a different line.`;
       }

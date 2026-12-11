@@ -9,6 +9,16 @@
  * with distance. Momentum then carries the ball, bled off only by ordinary air drag.
  *
  *   v += (gravity·ŷ − k·v + pulse)·dt      k = gravity / maxFallSpeed (same air on both axes)
+ *
+ * ORBIT dots come in pairs: tapping the orbit dot latches the ball onto a circle around it
+ * (radius = how far it was when you tapped; it keeps its speed, clamped to orbitMin…orbitMax).
+ * The paired RELEASE dot marks a point on that circle: tap as the ball reaches it and the ball
+ * flies off along the tangent at the swing speed, plus a downward kick that hands back the speed
+ * it came in with (× orbitKick). Any tap while swinging lets go (early ones are graded early); not tapping
+ * flings the ball off late, wherever it is.
+ *
+ * CINDERS (course.cinder = {dt, ys, v}): a wall of fire that sweeps down the shaft behind the ball
+ * (its height every dt seconds, then a steady v). Fall behind it — slow taps, long orbits, lost flow — and you burn.
  */
 (function (DL) {
   'use strict';
@@ -31,27 +41,45 @@
       failReason: null,
       ball: { x: sx, y: sy, vx: 0, vy: p.initialFallSpeed, r: p.ballRadius, px: sx, py: sy },
       dots: course.dots.map((d, i) => ({
-        id: i, type: d.type, x: d.x, y: d.y, trigY: d.trigY,
+        id: i, type: d.type, x: d.x, y: d.y, trigY: d.trigY, ra: d.ra, R: d.R, tol: d.tol, dir: d.dir,
         used: false, expired: false, grade: null, dt: 0, usedAt: -1
       })),
       obstacles: course.obstacles || null,
       oi: 0,                      // first obstacle that may still be ahead of the ball (sorted by bottom)
       forces: [],
       inputs: 0, fired: 0, perfects: 0, errSum: 0,
+      streak: 0, charges: 0,      // near-perfect taps in a row → rewind charges (used by the game)
+      flow: 0, flowMax: 0,        // momentum from perfect taps in a row (see CONFIG.flowGain)
+      orbit: null,                // {cx, cy, R, a, w, spd, S, swept, rid} while latched to an orbit dot
       events: []
     };
+  }
+
+  // Top edge of the cinder wall at time t (null when the course has none).
+  function cinderY(course, t) {
+    const c = course.cinder;
+    if (!c) return null;
+    const k = t / c.dt, i = Math.floor(k), n = c.ys.length;
+    if (i >= n - 1) return c.ys[n - 1] + c.v * (t - (n - 1) * c.dt);   // past the slowest finish: keeps coming
+    return c.ys[i] + (c.ys[i + 1] - c.ys[i]) * (k - i);
   }
 
   /* ---------- timing ---------- */
 
   // Seconds until the ball reaches this dot's ideal tap line (negative = already past it).
   function timeTo(state, d) {
+    if (d.type === 'release') {
+      const o = state.orbit;
+      return o && o.rid === d.id ? (o.S - o.swept) / Math.abs(o.w) : 99;   // 99: not latched yet
+    }
     const vy = Math.max(60, state.ball.vy);
     return (d.trigY - state.ball.y) / vy;
   }
 
   // The dot a tap would fire right now: earliest live dot whose ideal moment is within the window.
   function currentDot(state) {
+    // swinging on an orbit: any tap lets go — early, on the mark or late (graded like any tap)
+    if (state.orbit) return state.dots[state.orbit.rid];
     const w = state.p.windowTime;
     for (const d of state.dots) {
       if (d.used || d.expired) continue;
@@ -79,22 +107,94 @@
       state.events.push(ev);
       return ev;
     }
-    return fire(state, d);
+    const ev = fire(state, d);
+    // Only real taps build the streak (the generator and attract mode fire dots directly).
+    if (Math.abs(ev.dt) <= state.p.nearPerfectTime) {
+      if (++state.streak >= state.p.rewindStreak) {
+        state.streak = 0;
+        if (state.charges < state.p.maxCharges) {
+          state.charges++;
+          state.events.push({ type: 'charge', charges: state.charges, x: state.ball.x, y: state.ball.y });
+        }
+      }
+    } else if (state.streak > 0) {
+      state.streak = 0;
+      state.events.push({ type: 'streak-lost' });
+    }
+    return ev;
   }
 
   // Fire a specific dot now (taps go through tap(); the generator fires directly).
   function fire(state, d) {
     const dt = -timeTo(state, d);            // >0 late, <0 early (seconds)
-    const grade = Math.abs(dt) <= state.p.perfectTime ? 'perfect' : dt < 0 ? 'early' : 'late';
+    // SLING: off-beat on purpose, on the side that throws the ball DOWN harder. The ball is falling,
+    // so tapping a pull dot early (ball still above it) pulls more downward; tapping a push dot late
+    // (ball already below it) pushes more downward. A sling keeps flow building like a perfect tap.
+    const slingSide = d.type === 'pull' ? dt < 0 : d.type === 'push' ? dt > 0 : false;
+    const grade = Math.abs(dt) <= state.p.perfectTime ? 'perfect'
+      : slingSide && Math.abs(dt) <= (state.p.slingTime || 0) ? 'sling'
+      : dt < 0 ? 'early' : 'late';
     d.used = true; d.grade = grade; d.dt = dt; d.usedAt = state.t;
     state.fired++;
     state.errSum += Math.abs(dt);
     if (grade === 'perfect') state.perfects++;
-    const steps = Math.max(1, Math.round(state.p.pulseTime / state.p.fixedDt));
-    state.forces.push({ dot: d, steps, stepsLeft: steps });
+    if (grade === 'sling') state.slings = (state.slings || 0) + 1;
+    setFlow(state, grade === 'perfect' || grade === 'sling' ? Math.min(state.p.flowCap || 0, state.flow + 1) : 0);
+    if (d.type === 'orbit') capture(state, d);
+    else if (d.type === 'release') release(state);
+    else {
+      const steps = Math.max(1, Math.round(state.p.pulseTime / state.p.fixedDt));
+      state.forces.push({ dot: d, steps, stepsLeft: steps });
+    }
     const ev = { type: 'fire', dot: d, grade, dt, x: state.ball.x, y: state.ball.y };
     state.events.push(ev);
     return ev;
+  }
+
+  /* ---------- orbit ---------- */
+
+  function capture(state, d) {
+    const p = state.p, b = state.ball;
+    let rx = b.x - d.x, ry = b.y - d.y;
+    const dist = Math.hypot(rx, ry) || 1;
+    const R = Math.max(p.orbitMinR || 28, dist);
+    rx *= R / dist; ry *= R / dist;
+    b.x = d.x + rx; b.y = d.y + ry;
+    // keep turning the way it was going — unless the pendulum has its own direction (Zone 2 spin)
+    const sg = d.dir || (rx * b.vy - ry * b.vx >= 0 ? 1 : -1);
+    const spd = clamp(Math.hypot(b.vx, b.vy), p.orbitMin || 200, p.orbitMax || 320);
+    const w = (sg * spd) / R, a = Math.atan2(ry, rx);
+    const rel = state.dots[d.id + 1];
+    // angle still to sweep to the release mark (a mark just passed counts as late, not a lap away)
+    const TAU = Math.PI * 2;
+    let S = (((rel.ra - a) * sg) % TAU + TAU) % TAU;
+    if (S > TAU - p.windowTime * Math.abs(w)) S -= TAU;
+    state.forces.length = 0;
+    state.orbit = { cx: d.x, cy: d.y, R, a, w, spd, vin: Math.hypot(b.vx, b.vy), S, swept: 0, rid: rel.id };
+  }
+
+  function release(state) {
+    const o = state.orbit, b = state.ball;
+    if (!o) return;
+    // you leave along the circle at the swing speed, and the swing hands back the momentum you
+    // came in with: (entry speed × orbitKick − swing speed) is added straight DOWN — an orbit is
+    // a slingshot into the dive, not a brake (and not a cannon into the side rail)
+    const sg = Math.sign(o.w), kick = Math.max(0, (o.vin || 0) * (state.p.orbitKick || 0) - o.spd);
+    b.vx = -Math.sin(o.a) * o.spd * sg;
+    b.vy = Math.cos(o.a) * o.spd * sg + kick;
+    state.orbit = null;
+    state.events.push({ type: 'release', x: b.x, y: b.y });
+  }
+
+  // Momentum multiplier on gravity and terminal speed.
+  function flowMult(state) { return 1 + (state.p.flowGain || 0) * state.flow; }
+
+  function setFlow(state, f) {
+    if (f === state.flow) return;
+    const prev = state.flow;
+    state.flow = f;
+    if (f > state.flowMax) state.flowMax = f;
+    state.events.push({ type: f > prev ? 'flow' : 'flow-lost', flow: f, prev, mult: flowMult(state), x: state.ball.x, y: state.ball.y });
   }
 
   /* ---------- obstacles ----------
@@ -142,6 +242,45 @@
     const p = state.p, dt = p.fixedDt, b = state.ball;
     b.px = b.x; b.py = b.y;
 
+    const o = state.orbit;
+    if (o) {
+      // latched: the ball runs round the circle at constant speed, no gravity, no drag
+      o.a += o.w * dt; o.swept += Math.abs(o.w) * dt;
+      const sg = Math.sign(o.w);
+      b.x = o.cx + o.R * Math.cos(o.a); b.y = o.cy + o.R * Math.sin(o.a);
+      b.vx = -Math.sin(o.a) * o.spd * sg; b.vy = Math.cos(o.a) * o.spd * sg;
+      if (o.S - o.swept < -p.windowTime * Math.abs(o.w) && p.orbitHold) {
+        // HOLD (Zone 2): the ball keeps swinging; the mark comes round again next lap (flow is lost)
+        o.S += Math.PI * 2;
+        setFlow(state, 0);
+        state.events.push({ type: 'lap', x: b.x, y: b.y });
+      } else if (o.S - o.swept < -p.windowTime * Math.abs(o.w)) {
+        // never released: flung off late, wherever it is now
+        const rel = state.dots[o.rid];
+        rel.expired = true;
+        state.events.push({ type: 'expire', dot: rel });
+        setFlow(state, 0);
+        release(state);
+      }
+    } else integrate(state, p, dt, b);
+
+    // Dots whose window has fully passed are gone (nothing else expires while the ball is latched).
+    if (!state.orbit) for (const d of state.dots) {
+      if (d.used || d.expired) continue;
+      if (d.type === 'release') {
+        if (state.dots[d.id - 1].expired) d.expired = true;   // its orbit was never caught
+        continue;
+      }
+      if (timeTo(state, d) < -p.windowTime) {
+        d.expired = true;
+        state.events.push({ type: 'expire', dot: d });
+        setFlow(state, 0);
+      }
+    }
+    collide(state, p, dt, b);
+  }
+
+  function integrate(state, p, dt, b) {
     // Tap pulses: real direction & distance, re-evaluated every step.
     for (let i = state.forces.length - 1; i >= 0; i--) {
       const f = state.forces[i], d = f.dot;
@@ -156,19 +295,13 @@
     }
 
     const kv = p.gravity / p.maxFallSpeed;
-    b.vy += (p.gravity - kv * b.vy) * dt;
+    b.vy += (p.gravity * flowMult(state) - kv * b.vy) * dt;   // terminal speed = maxFallSpeed × flow multiplier
     b.vx -= kv * (p.airDragX === undefined ? 1 : p.airDragX) * b.vx * dt;   // same air drag on both axes
     b.x += b.vx * dt;
     b.y += b.vy * dt;
+  }
 
-    // Dots whose window has fully passed are gone.
-    for (const d of state.dots) {
-      if (!d.used && !d.expired && timeTo(state, d) < -p.windowTime) {
-        d.expired = true;
-        state.events.push({ type: 'expire', dot: d });
-      }
-    }
-
+  function collide(state, p, dt, b) {
     // Side rails and obstacles (lethal).
     if (b.x < b.r || b.x > p.worldWidth - b.r) {
       state.status = 'crashed';
@@ -176,7 +309,7 @@
       state.events.push({ type: 'crash', x: b.x, y: b.y });
     } else if (state.obstacles) {
       const obs = state.obstacles, t = state.t + dt;
-      while (state.oi < obs.length && obs[state.oi].b[3] < b.y - 80) state.oi++;
+      while (state.oi < obs.length && obs[state.oi].b[3] < b.y - 300) state.oi++;   // the ball can climb (orbits)
       for (let i = state.oi; i < obs.length; i++) {
         const o = obs[i];
         if (o.b[3] > b.y + 220) break;   // sorted by bottom, all shorter than 200 → nothing further can touch
@@ -190,6 +323,11 @@
       }
     }
 
+    if (state.status === 'running' && state.course.cinder && b.y - b.r < cinderY(state.course, state.t + dt)) {
+      state.status = 'crashed';
+      state.failReason = 'Caught by the cinders';
+      state.events.push({ type: 'crash', x: b.x, y: b.y, cinder: true });
+    }
     if (state.status === 'running' && b.y < -300) {
       state.status = 'lost';
       state.failReason = 'Flew out of the course';
@@ -208,5 +346,5 @@
     return clamp(state.ball.y / state.course.finishY, 0, 1);
   }
 
-  DL.Physics = { createState, step, tap, fire, timeTo, currentDot, nextDot, progress, slideX, spinAngle, obstacleDist };
+  DL.Physics = { createState, step, tap, fire, flowMult, timeTo, currentDot, nextDot, progress, slideX, spinAngle, obstacleDist, cinderY };
 })(globalThis.DL = globalThis.DL || {});

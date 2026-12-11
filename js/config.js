@@ -31,6 +31,21 @@
     windowTime: 0.26,         // a tap within ±this fires the dot
     perfectTime: 0.035,       // within ±this counts as perfect
 
+    // Flow (momentum): every PERFECT tap raises flow by one, up to the level's flowCap; any other
+    // tap — or a dot left unfired — drops it to zero. Each flow level adds flowGain × gravity and
+    // × terminal speed (same drag), so the ball really runs faster and finish times drop. The
+    // generator flies the same rule, so a perfect player's faster line is part of the course.
+    flowGain: 0.15,           // +15% gravity & terminal speed per flow level
+    flowCap: 0,               // per level; 0 = no momentum build-up
+    slingTime: 0.08,          // SLING: tap a pull dot up to this early / a push dot this late —
+                              // throws the ball down harder and keeps flow (wrong side brakes)
+
+    // Rewind: a streak of near-perfect taps earns a charge; crashing with a charge rewinds time
+    // to just before the tap that went wrong instead of ending the run.
+    rewindStreak: 3,          // near-perfect taps in a row per charge
+    nearPerfectTime: 0.045,   // a tap within ±this counts toward the streak
+    maxCharges: 3,
+
     // Level generation (see js/generator.js)
     gen: {
       binStep: 6,             // corridor resolution along y (units)
